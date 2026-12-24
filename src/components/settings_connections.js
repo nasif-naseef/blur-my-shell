@@ -187,6 +187,10 @@ export function connect_component_settings(extension) {
         applications,
         () => applications.init_dynamic_opacity()
     ));
+    connect(settings.applications, 'OPAQUE_WHEN_PLAYING_VIDEO', when_enabled(
+        applications,
+        () => applications.update_playing_videos()
+    ));
     connect(settings.applications, 'BLUR_ON_OVERVIEW', when_enabled(
         applications,
         () => applications.connect_to_overview()

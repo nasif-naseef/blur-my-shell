@@ -9,6 +9,7 @@ import { DynamicPipeline } from '../../render/dynamic_surface.js';
 import { StaticBlur } from '../../render/static_blur/static_blur.js';
 import { watch_compiz_windows } from './compiz_windows_effect.js';
 import { ApplicationMenus } from './menus.js';
+import { PlayingVideos } from './playing_videos.js';
 import { WindowRules } from './window_rules.js';
 import { BLUR_ACTOR_NAME, WindowOpacity } from './window_opacity.js';
 import { compute_scale, place_dynamic_blur, place_static_blur } from './window_geometry.js';
@@ -26,6 +27,9 @@ export const ApplicationsBlur = class ApplicationsBlur {
         this.rules = new WindowRules(settings);
         this.menus = new ApplicationMenus(settings, effects_manager, this.rules);
         this.window_opacity = new WindowOpacity();
+        this.playing_videos = new PlayingVideos(() =>
+            this.meta_windows.forEach(meta_window => this.check_blur(meta_window))
+        );
         this.enabled = false;
 
         this.service = new ApplicationsService;
@@ -80,6 +84,7 @@ export const ApplicationsBlur = class ApplicationsBlur {
         );
 
         this.connect_to_overview();
+        this.update_playing_videos();
     }
 
     enable_service() {
@@ -99,6 +104,16 @@ export const ApplicationsBlur = class ApplicationsBlur {
         } else {
             if (this.focused_window)
                 this.set_focus_for_window(null);
+        }
+    }
+
+    /// Starts or stops looking for the windows playing a video, following the preferences.
+    update_playing_videos() {
+        if (this.settings.applications.OPAQUE_WHEN_PLAYING_VIDEO) {
+            this.playing_videos.enable();
+        } else {
+            this.playing_videos.disable();
+            this.meta_windows.forEach(meta_window => this.check_blur(meta_window));
         }
     }
 
@@ -321,7 +336,11 @@ export const ApplicationsBlur = class ApplicationsBlur {
 
     /// Adds or removes the blur of a tracked window, following the window rules.
     check_blur(meta_window) {
-        if (!is_desktop_window(meta_window) && this.rules.matches(meta_window)) {
+        if (
+            !is_desktop_window(meta_window)
+            && this.rules.matches(meta_window)
+            && !this.playing_videos.includes(meta_window)
+        ) {
             if (!meta_window.blur_actor)
                 this.create_blur_effect(meta_window);
         } else if (meta_window.blur_actor) {
@@ -519,6 +538,7 @@ export const ApplicationsBlur = class ApplicationsBlur {
         this._log("removing blur from applications...");
         this.enabled = false;
 
+        this.playing_videos.disable();
         this.stop_watching_compiz?.();
         delete this.stop_watching_compiz;
 
