@@ -8,7 +8,8 @@ const MPRIS_PATH = '/org/mpris/MediaPlayer2';
 
 // several signals follow each other when a video starts
 const UPDATE_DELAY = 250;
-// keep the window opaque through a short pause, like when seeking or between two videos
+// keep the window opaque through a short pause, like when seeking or between two videos, and because
+// the title goes away slightly before the inhibitor when a video is paused
 const STOP_DELAY = 3000;
 
 /// Chromium browsers are "chrome" as inhibitor and "chromium.instance1" as player.
@@ -25,8 +26,11 @@ export class PlayingVideos {
         this.on_change = on_change;
         this.videos = [];
         this.subscriptions = [];
+        this.gone_since = new Map();
         this.timeout_id = 0;
+        this.due_at = 0;
         this.cancellable = null;
+        this.update_again = false;
     }
 
     enable() {
@@ -52,7 +56,9 @@ export class PlayingVideos {
         this.clear_timeout();
         this.cancellable?.cancel();
         this.cancellable = null;
+        this.update_again = false;
         this.videos = [];
+        this.gone_since.clear();
     }
 
     includes(meta_window) {
@@ -72,16 +78,25 @@ export class PlayingVideos {
     }
 
     schedule_update(delay) {
+        const due_at = GLib.get_monotonic_time() / 1000 + delay;
+        // never postpone an update, or a player sending signals continuously would prevent it
+        if (this.timeout_id && this.due_at <= due_at)
+            return;
+
         this.clear_timeout();
+        this.due_at = due_at;
         this.timeout_id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
             this.timeout_id = 0;
-            this.update(delay === STOP_DELAY);
+            this.update();
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    async update(stop_now = false) {
-        this.cancellable?.cancel();
+    async update() {
+        if (this.cancellable) {
+            this.update_again = true;
+            return;
+        }
         const cancellable = this.cancellable = new Gio.Cancellable();
 
         let videos;
@@ -90,20 +105,45 @@ export class PlayingVideos {
         } catch (e) {
             if (!cancellable.is_cancelled())
                 console.warn(`[Blur my Shell > playing videos] ${e.message}`);
-            return;
         }
         if (cancellable.is_cancelled())
             return;
 
-        if (videos.length === 0 && this.videos.length > 0 && !stop_now) {
-            this.schedule_update(STOP_DELAY);
-            return;
+        this.cancellable = null;
+        if (this.update_again) {
+            this.update_again = false;
+            this.schedule_update(UPDATE_DELAY);
         }
+        if (!videos)
+            return;
+
+        videos = this.keep_recent(videos);
         if (JSON.stringify(videos) === JSON.stringify(this.videos))
             return;
 
         this.videos = videos;
         this.on_change();
+    }
+
+    /// Keeps the videos, or their titles, that went away less than STOP_DELAY ago.
+    keep_recent(videos) {
+        const now = GLib.get_monotonic_time() / 1000;
+        const gone_since = new Map();
+        const kept = this.videos.filter(({ app, titles }) => {
+            const video = videos.find(video => video.app === app);
+            if (video && (video.titles.length > 0 || titles.length === 0))
+                return false;
+
+            const since = this.gone_since.get(app) ?? now;
+            if (now - since >= STOP_DELAY)
+                return false;
+
+            gone_since.set(app, since);
+            this.schedule_update(Math.ceil(since + STOP_DELAY - now));
+            return true;
+        });
+        this.gone_since = gone_since;
+        return [...videos.filter(({ app }) => !gone_since.has(app)), ...kept];
     }
 
     async find_videos(cancellable) {
@@ -112,12 +152,10 @@ export class PlayingVideos {
             return [];
 
         const players = await this.get_players(cancellable);
-        return apps.map(app => {
-            const titles = players.filter(({ name }) => same_app(app, name)).map(({ title }) => title);
-            // the title goes away slightly before the inhibitor when a video is paused
-            const last_titles = this.videos.find(video => video.app === app)?.titles ?? [];
-            return { app, titles: titles.length > 0 ? titles : last_titles };
-        });
+        return apps.map(app => ({
+            app,
+            titles: players.filter(({ name }) => same_app(app, name)).map(({ title }) => title),
+        }));
     }
 
     async get_video_apps(cancellable) {
