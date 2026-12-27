@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for gettext's msgfmt, used only when gettext is not installed: msgfmt IN.po -o OUT.mo
+exec uvx --from babel pybabel -q compile -i "$1" -o "$3"
