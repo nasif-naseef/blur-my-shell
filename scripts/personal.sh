@@ -30,6 +30,6 @@ export PATH
 make user-install
 
 if [ "$1" = update ]; then
-    git push origin master
+    git push origin personal
 fi
 echo "Installed. Log out and in to load it."
